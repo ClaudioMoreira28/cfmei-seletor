@@ -24,32 +24,44 @@
 <script>
 "use strict";
 const q = new URLSearchParams(location.search);
-const CONFIG = { clientId: q.get("cid") || "", apiKey: q.get("key") || "", appId: q.get("app") || "" };
+const AQUI = location.origin + location.pathname;           // também é o endereço de retorno do login
 const ESCOPO = "https://www.googleapis.com/auth/drive.file";
-const conta = q.get("conta") || "";
 const $ = (id) => document.getElementById(id);
 const msg = (t, erro) => { $("msg").textContent = t; $("msg").className = erro ? "erro" : ""; };
 
-function carregar(src) {
+// Login sem janela pop-up (no celular a pop-up se perde): a página vai ao Google e volta com #access_token.
+// A configuração vinda do app fica guardada nesta aba enquanto isso.
+let CONFIG = { clientId: q.get("cid") || "", apiKey: q.get("key") || "", appId: q.get("app") || "", conta: q.get("conta") || "" };
+if (CONFIG.clientId) sessionStorage.setItem("cfmei_cfg", JSON.stringify(CONFIG));
+else CONFIG = JSON.parse(sessionStorage.getItem("cfmei_cfg") || "{}");
+
+function irAoLogin() {
+  const estado = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  sessionStorage.setItem("cfmei_estado", estado);
+  const p = new URLSearchParams({ client_id: CONFIG.clientId, redirect_uri: AQUI, response_type: "token",
+    scope: ESCOPO, include_granted_scopes: "true", state: estado });
+  if (CONFIG.conta) p.set("login_hint", CONFIG.conta);
+  location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + p.toString();
+}
+// Lê o retorno do login (#access_token=...&state=...). null se não for um retorno válido.
+function lerRetornoLogin() {
+  if (!location.hash) return null;
+  const h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", AQUI);                       // tira o token da barra de endereço
+  if (h.get("error")) throw new Error(h.get("error") === "access_denied" ? "Login cancelado" : "Login não concluído: " + h.get("error"));
+  const estado = sessionStorage.getItem("cfmei_estado");
+  sessionStorage.removeItem("cfmei_estado");
+  if (!h.get("access_token") || !estado || h.get("state") !== estado) throw new Error("Login não concluído. Tente de novo.");
+  return h.get("access_token");
+}
+
+function carregarPicker() {
   return new Promise((ok, falha) => {
     const s = document.createElement("script");
-    s.src = src; s.onload = ok; s.onerror = () => falha(new Error("Sem conexão com o Google"));
+    s.src = "https://apis.google.com/js/api.js";
+    s.onload = () => gapi.load("picker", { callback: ok, onerror: () => falha(new Error("Não foi possível carregar o seletor do Google")) });
+    s.onerror = () => falha(new Error("Sem conexão com o Google"));
     document.head.appendChild(s);
-  });
-}
-const prontos = Promise.all([
-  carregar("https://accounts.google.com/gsi/client"),
-  carregar("https://apis.google.com/js/api.js").then(() => new Promise((ok) => gapi.load("picker", ok))),
-]);
-
-function pedirToken() {
-  return new Promise((ok, falha) => {
-    const cliente = google.accounts.oauth2.initTokenClient({
-      client_id: CONFIG.clientId, scope: ESCOPO, hint: conta,
-      callback: (r) => r.access_token ? ok(r.access_token) : falha(new Error(r.error_description || r.error || "Login não concluído")),
-      error_callback: (e) => falha(new Error(e.type === "popup_closed" ? "Login cancelado" : "Login não concluído")),
-    });
-    cliente.requestAccessToken();
   });
 }
 
@@ -59,7 +71,7 @@ function abrirSeletor(token) {
     const visao = new g.DocsView(g.ViewId.FOLDERS).setSelectFolderEnabled(true).setIncludeFolders(true)
       .setMimeTypes("application/vnd.google-apps.folder");
     new g.PickerBuilder().setLocale("pt-BR").setTitle("Escolha a pasta da empresa").addView(visao)
-      .setOAuthToken(token).setDeveloperKey(CONFIG.apiKey).setAppId(CONFIG.appId)
+      .setOAuthToken(token).setDeveloperKey(CONFIG.apiKey).setAppId(CONFIG.appId).setOrigin(location.origin)
       .setCallback((d) => {
         if (d.action === g.Action.PICKED) ok({ id: d.docs[0].id, name: d.docs[0].name });
         else if (d.action === g.Action.CANCEL) ok(null);
@@ -67,22 +79,30 @@ function abrirSeletor(token) {
   });
 }
 
-if (!CONFIG.clientId || !CONFIG.apiKey || !CONFIG.appId) {
-  $("bEscolher").hidden = true;
-  msg("Abra esta página pelo app Controle Financeiro MEI.", true);
+async function escolher(token) {
+  msg("Abrindo o seletor…");
+  await carregarPicker();
+  const pasta = await abrirSeletor(token);
+  if (!pasta) { msg("Nenhuma pasta escolhida."); $("bEscolher").hidden = false; return; }
+  const retorno = "cfmei://pasta?id=" + encodeURIComponent(pasta.id) + "&nome=" + encodeURIComponent(pasta.name || "");
+  $("bVoltar").href = retorno; $("bVoltar").hidden = false; $("bEscolher").hidden = true;
+  msg("Pasta \"" + pasta.name + "\" escolhida. Toque em \"Voltar ao app\".");
+  location.href = retorno;            // tenta voltar sozinho; o botão fica caso o navegador bloqueie
 }
-$("bEscolher").addEventListener("click", async () => {
+
+$("bEscolher").addEventListener("click", () => { msg("Indo para o login do Google…"); irAoLogin(); });
+
+(async () => {
   try {
-    msg("Carregando…");
-    await prontos;
-    const pasta = await abrirSeletor(await pedirToken());
-    if (!pasta) { msg("Nenhuma pasta escolhida."); return; }
-    const retorno = "cfmei://pasta?id=" + encodeURIComponent(pasta.id) + "&nome=" + encodeURIComponent(pasta.name || "");
-    $("bVoltar").href = retorno; $("bVoltar").hidden = false; $("bEscolher").hidden = true;
-    msg("Pasta \"" + pasta.name + "\" escolhida. Toque em \"Voltar ao app\".");
-    location.href = retorno;            // tenta voltar sozinho; o botão fica caso o navegador bloqueie
-  } catch (e) { msg(e.message, true); }
-});
+    if (!CONFIG.clientId || !CONFIG.apiKey || !CONFIG.appId) {
+      $("bEscolher").hidden = true;
+      msg("Abra esta página pelo app Controle Financeiro MEI.", true);
+      return;
+    }
+    const token = lerRetornoLogin();
+    if (token) { $("bEscolher").hidden = true; await escolher(token); }
+  } catch (e) { $("bEscolher").hidden = false; msg(e.message, true); }
+})();
 </script>
 </body>
 </html>
