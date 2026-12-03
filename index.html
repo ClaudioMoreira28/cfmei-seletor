@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controle Financeiro MEI — escolher pasta</title>
+<!-- Seletor de pasta do app Android. O seletor do Google não abre dentro do app, por isso esta página.
+     Nenhuma credencial nesta página: o app manda client ID Web, chave de API e número do projeto no endereço (?cid=&key=&app=). -->
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 30rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  button, a.botao { display: block; width: 100%; padding: .9rem; margin: .8rem 0; font-size: 1.05rem; border-radius: .5rem;
+    border: 0; background: #1a73e8; color: #fff; text-align: center; text-decoration: none; box-sizing: border-box; }
+  #msg { min-height: 1.5rem; } .erro { color: #b00020; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Escolher a pasta da empresa</h1>
+<p>Entre com a <b>mesma conta Google</b> usada no app e escolha a pasta da empresa.</p>
+<button id="bEscolher">Entrar e escolher a pasta</button>
+<a id="bVoltar" class="botao" hidden>Voltar ao app</a>
+<p id="msg"></p>
+
+<script>
+"use strict";
+const q = new URLSearchParams(location.search);
+const CONFIG = { clientId: q.get("cid") || "", apiKey: q.get("key") || "", appId: q.get("app") || "" };
+const ESCOPO = "https://www.googleapis.com/auth/drive.file";
+const conta = q.get("conta") || "";
+const $ = (id) => document.getElementById(id);
+const msg = (t, erro) => { $("msg").textContent = t; $("msg").className = erro ? "erro" : ""; };
+
+function carregar(src) {
+  return new Promise((ok, falha) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = ok; s.onerror = () => falha(new Error("Sem conexão com o Google"));
+    document.head.appendChild(s);
+  });
+}
+const prontos = Promise.all([
+  carregar("https://accounts.google.com/gsi/client"),
+  carregar("https://apis.google.com/js/api.js").then(() => new Promise((ok) => gapi.load("picker", ok))),
+]);
+
+function pedirToken() {
+  return new Promise((ok, falha) => {
+    const cliente = google.accounts.oauth2.initTokenClient({
+      client_id: CONFIG.clientId, scope: ESCOPO, hint: conta,
+      callback: (r) => r.access_token ? ok(r.access_token) : falha(new Error(r.error_description || r.error || "Login não concluído")),
+      error_callback: (e) => falha(new Error(e.type === "popup_closed" ? "Login cancelado" : "Login não concluído")),
+    });
+    cliente.requestAccessToken();
+  });
+}
+
+function abrirSeletor(token) {
+  const g = google.picker;
+  return new Promise((ok) => {
+    const visao = new g.DocsView(g.ViewId.FOLDERS).setSelectFolderEnabled(true).setIncludeFolders(true)
+      .setMimeTypes("application/vnd.google-apps.folder");
+    new g.PickerBuilder().setLocale("pt-BR").setTitle("Escolha a pasta da empresa").addView(visao)
+      .setOAuthToken(token).setDeveloperKey(CONFIG.apiKey).setAppId(CONFIG.appId)
+      .setCallback((d) => {
+        if (d.action === g.Action.PICKED) ok({ id: d.docs[0].id, name: d.docs[0].name });
+        else if (d.action === g.Action.CANCEL) ok(null);
+      }).build().setVisible(true);
+  });
+}
+
+if (!CONFIG.clientId || !CONFIG.apiKey || !CONFIG.appId) {
+  $("bEscolher").hidden = true;
+  msg("Abra esta página pelo app Controle Financeiro MEI.", true);
+}
+$("bEscolher").addEventListener("click", async () => {
+  try {
+    msg("Carregando…");
+    await prontos;
+    const pasta = await abrirSeletor(await pedirToken());
+    if (!pasta) { msg("Nenhuma pasta escolhida."); return; }
+    const retorno = "cfmei://pasta?id=" + encodeURIComponent(pasta.id) + "&nome=" + encodeURIComponent(pasta.name || "");
+    $("bVoltar").href = retorno; $("bVoltar").hidden = false; $("bEscolher").hidden = true;
+    msg("Pasta \"" + pasta.name + "\" escolhida. Toque em \"Voltar ao app\".");
+    location.href = retorno;            // tenta voltar sozinho; o botão fica caso o navegador bloqueie
+  } catch (e) { msg(e.message, true); }
+});
+</script>
+</body>
+</html>
